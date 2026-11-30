@@ -173,7 +173,7 @@ pre.sqlv{background:var(--code-bg);padding:8px;border-radius:8px;font:12px/1.4 u
     <!-- EQUIPES -->
     <div id="t-eq" class="hidden">
       <div class="card tw"><table id="eq"></table></div>
-      <p class="muted">"Liberar vaga" desfaz a inscrição: apaga envios, pontos e tabelas da equipe e troca a senha.</p>
+      <p class="muted">"Liberar vaga" desfaz a inscrição: apaga envios, pontos e tabelas da equipe e troca a senha.<br>Saídas da página: cada vez que um aparelho da equipe trocou de aba ou de aplicativo (ou bloqueou a tela) durante a maratona. É um indício, não uma prova. O detalhe por horário fica na aba Submissões, filtrando pela equipe.</p>
     </div>
 
     <!-- SUBMISSÕES -->
@@ -4346,14 +4346,15 @@ function aba(t) {
 $('tabs').onclick = (ev) => { const b = ev.target.closest('button'); if (b) aba(b.dataset.t); };
 
 // ------------------------------------------------------------ estado
-let cfg = null, skew = 0, pronta = false;
+let cfg = null, skew = 0, pronta = false, temSaida = false;
 const agora = () => Date.now() + skew;
 const fase = () => (!cfg || !cfg.inicio || agora() < +new Date(cfg.inicio) ? 'aguardando' : agora() < +new Date(cfg.fim) ? 'andamento' : 'encerrada');
 const congela = () => (cfg && cfg.congela ? +new Date(cfg.congela) : null);
 const hora = (t) => (t ? new Date(t).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) : '–');
 const horaS = (t) => (t ? new Date(t).toLocaleTimeString('pt-BR') : '–');
 async function loadCfg() {
-  pronta = (await q("select to_regclass('mgab.config') is not null as ok")).rows[0].ok;
+  const rg = (await q("select to_regclass('mgab.config') is not null as ok, to_regclass('mgab.saida') is not null as sd")).rows[0];
+  pronta = rg.ok; temSaida = rg.sd;
   if (!pronta) { cfg = null; return; }
   const r = (await q(`select c.*, clock_timestamp() as agora,
       (select count(*)::int from mgab.equipe) as vagas, (select count(*)::int from mgab.equipe where nome is not null) as inscritas,
@@ -4407,7 +4408,7 @@ $('bRev').onclick = () => exclusive(async () => {
 });
 $('bZera').onclick = () => exclusive(async () => {
   if (!confirm('Zerar todos os envios e pontos e voltar o relógio para "aguardando"? As equipes inscritas continuam.')) return;
-  await q('truncate mgab.submissao, mgab.acerto'); await q('update mgab.config set inicio = null, fim = null, congela = null, revelado = false'); await refresh(false);
+  await q('truncate mgab.submissao, mgab.acerto'); if (temSaida) await q('truncate mgab.saida'); await q('update mgab.config set inicio = null, fim = null, congela = null, revelado = false'); await refresh(false);
 });
 
 // ------------------------------------------------------------ preparo
@@ -4537,23 +4538,30 @@ $('plCsv').onclick = () => {
 };
 
 // ------------------------------------------------------------ equipes
+const dur = (s) => (s >= 60 ? Math.floor(s / 60) + ' min ' + String(s % 60).padStart(2, '0') + ' s' : s + ' s');
 async function loadEquipes() {
   if (!pronta) { $('eq').innerHTML = '<tr><td class="muted">Maratona ainda não preparada.</td></tr>'; return; }
+  const sd = temSaida ? `(select count(*)::int from mgab.saida x where x.equipe = e.codigo) as saidas,
+       (select count(*)::int from mgab.saida x where x.equipe = e.codigo and x.segundos >= 20) as longas,
+       (select coalesce(sum(segundos),0)::int from mgab.saida x where x.equipe = e.codigo) as fora,
+       (select count(distinct aparelho)::int from mgab.saida x where x.equipe = e.codigo) as aps` : '0 as saidas, 0 as longas, 0 as fora, 0 as aps';
   const r = (await q(`select e.codigo, e.senha, e.nome, e.integrantes, e.inscrita_em,
        (select count(*)::int from mgab.submissao s where s.equipe = e.codigo) as envios,
-       (select coalesce(sum(pontos),0)::int from mgab.acerto a where a.equipe = e.codigo) as pontos
+       (select coalesce(sum(pontos),0)::int from mgab.acerto a where a.equipe = e.codigo) as pontos, ${sd}
      from mgab.equipe e order by (e.nome is null), e.codigo`)).rows;
-  $('eq').innerHTML = '<tr><th>Código</th><th>Senha</th><th>Equipe</th><th>Integrantes</th><th>Inscrita</th><th>Envios</th><th>Pontos</th><th></th></tr>' +
+  $('eq').innerHTML = '<tr><th>Código</th><th>Senha</th><th>Equipe</th><th>Integrantes</th><th>Inscrita</th><th>Envios</th><th>Pontos</th><th>Saídas da página</th><th>Tempo fora</th><th></th></tr>' +
     r.map((x) => `<tr><td><b>${esc(x.codigo)}</b></td><td style="font-family:ui-monospace,Menlo,monospace">${esc(x.senha)}</td><td>${x.nome ? esc(x.nome) : '<span class="muted">vaga livre</span>'}</td>
       <td>${esc(x.integrantes || '').replace(/\n/g, '<br>')}</td><td class="num">${x.inscrita_em ? hora(x.inscrita_em) : ''}</td><td class="num">${x.envios}</td><td class="num">${x.pontos}</td>
-      <td>${x.nome ? `<button class="btn small" data-lib="${esc(x.codigo)}">Liberar vaga</button>` : ''}</td></tr>`).join('');
+      <td class="num">${x.saidas ? `${x.saidas} <span class="muted">(${x.longas} de 20 s ou mais, ${x.aps} aparelho(s))</span>` : ''}</td><td class="num">${x.fora ? dur(x.fora) : ''}</td>
+      <td>${x.nome ? `<button class="btn small" data-lib="${esc(x.codigo)}">Liberar vaga</button>` : ''}</td></tr>`).join('') +
+    (temSaida ? '' : '<tr><td colspan="10" class="muted">O registro de saídas da página só aparece depois de preparar a maratona de novo com o maratona_setup.sql atualizado.</td></tr>');
 }
 $('eq').onclick = (ev) => {
   const b = ev.target.closest('[data-lib]'); if (!b) return;
   exclusive(async () => {
     const g = b.dataset.lib;
     if (!confirm(`Desfazer a inscrição da ${g}? Envios, pontos e tabelas dela serão apagados.`)) return;
-    await q('delete from mgab.submissao where equipe = $1', [g]); await q('delete from mgab.acerto where equipe = $1', [g]);
+    await q('delete from mgab.submissao where equipe = $1', [g]); await q('delete from mgab.acerto where equipe = $1', [g]); if (temSaida) await q('delete from mgab.saida where equipe = $1', [g]);
     await criaEquipe(g); await loadEquipes(); await refresh(false);
   });
 };
@@ -4569,9 +4577,17 @@ async function loadSub() {
   const r = (await q(`select s.id, s.ts, s.equipe, e.nome, s.questao, s.ok, s.msg, s.sql from mgab.submissao s left join mgab.equipe e on e.codigo = s.equipe
      where ($1 = '' or s.equipe = $1) and ($2 = '' or s.questao = $2) and (not $3 or s.ok) order by s.id desc limit 300`, [selE, selQ, $('sbOk').checked])).rows;
   $('sbN').textContent = r.length + ' envio(s) mostrados';
+  let saidasHTML = '';
+  if (selE && temSaida) {
+    const sd = (await q('select ts, segundos, aparelho from mgab.saida where equipe = $1 order by ts desc limit 200', [selE])).rows;
+    saidasHTML = '<div class="card"><b>Saídas da página desta equipe</b> <span class="muted">(' + sd.length + ')</span>' + (sd.length
+      ? '<div class="muted" style="margin-top:6px">' + sd.map((x) => `${horaS(new Date(+new Date(x.ts) - x.segundos * 1000))} · fora por ${dur(x.segundos)} · aparelho ${esc(x.aparelho || '?')}`).join('<br>') + '</div>'
+      : '<div class="muted" style="margin-top:6px">Nenhuma saída registrada.</div>') + '</div>';
+  }
   $('sb').innerHTML = r.length ? '<div class="card">' + r.map((x) => `<div class="item"><div class="ic ${x.ok ? 'ok' : 'falha'}">${x.ok ? '✓' : '✗'}</div><div style="min-width:0;flex:1">
       <div><b>${esc(x.questao)}</b> · ${esc(x.nome || x.equipe)} <span class="muted">${horaS(x.ts)} · ${esc(x.msg || '')}</span></div>${x.sql ? `<pre class="sqlv">${esc(x.sql)}</pre>` : ''}</div></div>`).join('') + '</div>'
     : '<div class="card muted">Nenhum envio.</div>';
+  $('sb').innerHTML = saidasHTML + $('sb').innerHTML;
 }
 $('sbRef').onclick = () => exclusive(loadSub); $('sbEq').onchange = () => exclusive(loadSub); $('sbQ').onchange = () => exclusive(loadSub); $('sbOk').onchange = () => exclusive(loadSub);
 

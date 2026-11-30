@@ -105,6 +105,8 @@ table.placar td.n{text-align:right;font-variant-numeric:tabular-nums;white-space
 .seg button.sel{background:var(--navy);color:#fff;border-color:var(--navy)}
 .qrbox svg{width:180px;height:180px;background:#fff;border-radius:8px;padding:6px}
 .big{font:700 22px ui-monospace,Menlo,monospace;letter-spacing:.06em}
+body{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+textarea,input,#eqCod,#eqSen{-webkit-user-select:text;user-select:text}
 #eqSen{font-size:16px;letter-spacing:.02em;word-break:break-all}
 .prog{height:8px;background:var(--pend-bg);border-radius:4px;overflow:hidden;margin-top:6px}
 .prog>i{display:block;height:100%;background:var(--ok)}
@@ -4476,6 +4478,7 @@ async function start(nova) {
     await loadQuestoes();
     renderAviso(); renderLista();
     agendaPoll();
+    if (store.get('saiu') && !document.hidden) voltou();   // a página foi fechada ou recarregada enquanto estava fora
     if (nova) { $('tabs').children[3].click(); toast('Equipe criada! Compartilhe o código e a senha.'); }
   } catch (e) {
     alive = false;
@@ -4550,13 +4553,24 @@ function renderChips(tipo) {
       const s = ta.selectionStart, e = ta.selectionEnd;
       ta.setRangeText(c, s, e, 'end');
       const inner = c.indexOf('()'); if (inner >= 0) { const pos = s + inner + 1; ta.setSelectionRange(pos, pos); }
-      ta.focus(); salvaRascunho();
+      ta.focus(); taAnt = ta.value; salvaRascunho();
     };
     box.appendChild(b);
   }
 }
 const salvaRascunho = () => { if (cur) store.set('r.' + cur.codigo, ta.value); };
-ta.addEventListener('input', salvaRascunho);
+// ---------- atrito contra cola: sem colar, sem copiar
+let taAnt = '';
+const semColar = (e) => { e.preventDefault(); toast('Colar está desativado na maratona. Digite o comando.'); };
+ta.addEventListener('paste', semColar); ta.addEventListener('drop', semColar);
+ta.addEventListener('beforeinput', (e) => { if (/^insertFrom(Paste|Drop|Yank)/.test(e.inputType || '')) semColar(e); });
+ta.addEventListener('input', () => {
+  // alguns teclados colam sem disparar o evento de colar: um salto grande de texto de uma vez só é desfeito
+  if (ta.value.length - taAnt.length > 30) { ta.value = taAnt; toast('Colar está desativado na maratona. Digite o comando.'); return; }
+  taAnt = ta.value; salvaRascunho();
+});
+for (const ev of ['copy', 'cut']) document.addEventListener(ev, (e) => { if (!e.target.closest || !e.target.closest('#t-eq, #login')) e.preventDefault(); });
+document.addEventListener('contextmenu', (e) => { if (e.target.closest && e.target.closest('.enun, #t-tb, #out')) e.preventDefault(); });
 ta.addEventListener('keydown', (e) => { if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); run(); } });
 
 function abrir(codigo, manter) {
@@ -4577,9 +4591,9 @@ function abrir(codigo, manter) {
   $('quPrepBox').classList.toggle('hidden', x.tipo !== 'dml'); $('quPrepMsg').textContent = '';
   $('send').textContent = x.tipo === 'consulta' ? '✔ Enviar resposta' : '✔ Corrigir';
   $('send').disabled = fim; $('quPrep').disabled = fim;
-  $('quRodape').textContent = fim ? 'Envios fechados.' : 'Não há desconto por tentativa errada. No empate, vence quem pontuou primeiro.';
+  $('quRodape').textContent = fim ? 'Envios fechados.' : 'Não há desconto por tentativa errada. No empate, vence quem pontuou primeiro. Copiar e colar estão desativados, e as saídas desta página ficam registradas para o professor.';
   ta.placeholder = { ddl: 'create table ... (\n  ...\n);', dml: 'insert / update / delete ...', consulta: 'select ...\nfrom ...' }[x.tipo];
-  if (!manter) { ta.value = store.get('r.' + x.codigo) || ''; $('ver').innerHTML = ''; $('out').innerHTML = ''; window.scrollTo(0, 0); }
+  if (!manter) { ta.value = store.get('r.' + x.codigo) || ''; taAnt = ta.value; $('ver').innerHTML = ''; $('out').innerHTML = ''; window.scrollTo(0, 0); }
   renderChips(x.tipo);
 }
 
@@ -4758,6 +4772,23 @@ $('membSave').onclick = async () => {
   try { await q('select maratona.integrantes($1)', [$('memb').value.trim()]); $('membMsg').textContent = 'Salvo ✓'; }
   catch (e) { $('membMsg').textContent = 'Erro: ' + errMsg(e); }
 };
+
+// ---------- registro de saídas da página (troca de aba ou de aplicativo) durante a maratona
+const APARELHO = store.get('ap') || (() => { const v = Math.random().toString(36).slice(2, 6); store.set('ap', v); return v; })();
+let saiuEm = null;
+function saiu() {
+  if (saiuEm !== null || !cred || !est || fase() !== 'andamento') return;
+  saiuEm = Date.now(); store.set('saiu', String(saiuEm));
+}
+function voltou() {
+  const t = saiuEm ?? +(store.get('saiu') || 0);
+  saiuEm = null; store.del('saiu');
+  if (!t || !cred) return;
+  const seg = Math.round((Date.now() - t) / 1000);
+  if (seg >= 2) q('select maratona.saida($1, $2)', [APARELHO, seg], true).catch(() => {});
+}
+document.addEventListener('visibilitychange', () => (document.hidden ? saiu() : voltou()));
+window.addEventListener('blur', saiu); window.addEventListener('focus', voltou); window.addEventListener('pagehide', saiu);
 
 // ---------- início
 if (cred && cred.u && cred.p && cred.h) start(false); else showLogin('');
