@@ -4412,8 +4412,13 @@ $('bZera').onclick = () => exclusive(async () => {
 
 // ------------------------------------------------------------ preparo
 const plog = (m) => { $('pLog').textContent += m + '\n'; $('pLog').scrollTop = 1e9; };
-const SENHA_ABC = 'abcdefghjkmnpqrstuvwxyz23456789';
-const senhaCurta = () => { const a = new Uint32Array(6); crypto.getRandomValues(a); return Array.from(a, (x) => SENHA_ABC[x % SENHA_ABC.length]).join(''); };
+// o Neon recusa senhas fracas: 12 caracteres aleatórios (maiúsculas, minúsculas e dígitos) em três blocos, ex.: Kd7m-Qx4p-Tn9w
+const senhaCurta = () => {
+  for (;;) {
+    const s = C.gerarSenha(12);
+    if (/[a-z]/.test(s) && /[A-Z]/.test(s) && /[0-9]/.test(s)) return s.match(/.{4}/g).join('-');
+  }
+};
 const codEq = (i) => 'eq' + String(i).padStart(2, '0');
 async function criaEquipe(g) {
   const senha = senhaCurta(), G = C.ident(g);
