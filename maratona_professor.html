@@ -139,10 +139,26 @@ pre.sqlv{background:var(--code-bg);padding:8px;border-radius:8px;font:12px/1.4 u
         <p class="muted">Cria a base de dados, as questões e as vagas de equipe. <b>Apaga a maratona anterior</b> (inscrições, envios e tabelas das equipes). O arquivo <code>maratona_setup.sql</code> contém o gabarito: ele fica só no seu computador, não vai para o GitHub.</p>
         <div class="row">
           <label style="margin:0">Arquivo <input type="file" id="pArq" accept=".sql"></label>
-          <label style="margin:0">Vagas de equipe <input id="pN" type="number" min="1" max="60" value="25" style="width:70px"></label>
+          <label style="margin:0">Vagas de equipe <input id="pN" type="number" min="1" max="150" value="25" style="width:70px"></label>
           <button class="btn danger" id="pGo">Preparar maratona</button>
         </div>
         <pre class="log" id="pLog" style="margin-bottom:0"></pre>
+      </div>
+      <div class="card">
+        <b>Modo estudo</b> <span class="muted" id="esSt"></span>
+        <p class="muted">Para depois da maratona: sem relógio, sem placar, com as questões da maratona e a lista nova. Cada aluno cria o próprio acesso com o PIN (precisa de vaga livre) e a resposta do gabarito é liberada depois de acertar ou de 3 erros. O placar e os envios da maratona não são alterados. Copiar, colar e sair da página ficam liberados.</p>
+        <div class="row">
+          <button class="btn primary" id="bEst">Abrir modo estudo</button>
+          <span class="grow"></span>
+          <label style="margin:0">Mais vagas <input id="vN" type="number" min="1" max="120" value="100" style="width:70px"></label>
+          <button class="btn" id="vGo">Adicionar vagas</button>
+        </div>
+        <div class="row" style="margin-top:10px">
+          <label style="margin:0">Atualização <input type="file" id="uArq" accept=".sql"></label>
+          <button class="btn" id="uGo">Aplicar atualização (não apaga nada)</button>
+          <span class="muted">arquivo maratona_estudo.sql, só se a maratona foi preparada com uma versão anterior</span>
+        </div>
+        <pre class="log" id="eLog" style="margin-bottom:0"></pre>
       </div>
       <div class="card">
         <div class="row"><span class="grow muted"><b>Ensaio:</b> zera envios, pontos e relógio, mantendo as equipes inscritas. Use depois de testar, antes da aula.</span><button class="btn" id="bZera">Zerar pontuação e relógio</button></div>
@@ -180,7 +196,7 @@ pre.sqlv{background:var(--code-bg);padding:8px;border-radius:8px;font:12px/1.4 u
     <div id="t-sb" class="hidden">
       <div class="card">
         <div class="row">
-          <select id="sbEq"></select><select id="sbQ"></select>
+          <select id="sbEq"></select><select id="sbQ"></select><select id="sbModo"><option value="maratona">envios da maratona</option><option value="estudo">envios do modo estudo</option><option value="">todos</option></select>
           <label class="muted" style="margin:0"><input type="checkbox" id="sbOk"> só as corretas</label>
           <button class="btn" id="sbRef">Atualizar</button><span class="grow"></span><span class="muted" id="sbN"></span>
         </div>
@@ -4346,19 +4362,23 @@ function aba(t) {
 $('tabs').onclick = (ev) => { const b = ev.target.closest('button'); if (b) aba(b.dataset.t); };
 
 // ------------------------------------------------------------ estado
-let cfg = null, skew = 0, pronta = false, temSaida = false;
+let cfg = null, skew = 0, pronta = false, temSaida = false, temEstudo = false;
+const estudo = () => !!cfg && cfg.modo === 'estudo';
 const agora = () => Date.now() + skew;
 const fase = () => (!cfg || !cfg.inicio || agora() < +new Date(cfg.inicio) ? 'aguardando' : agora() < +new Date(cfg.fim) ? 'andamento' : 'encerrada');
 const congela = () => (cfg && cfg.congela ? +new Date(cfg.congela) : null);
 const hora = (t) => (t ? new Date(t).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) : '–');
 const horaS = (t) => (t ? new Date(t).toLocaleTimeString('pt-BR') : '–');
 async function loadCfg() {
-  const rg = (await q("select to_regclass('mgab.config') is not null as ok, to_regclass('mgab.saida') is not null as sd")).rows[0];
-  pronta = rg.ok; temSaida = rg.sd;
+  const rg = (await q(`select to_regclass('mgab.config') is not null as ok, to_regclass('mgab.saida') is not null as sd,
+      exists (select 1 from information_schema.columns where table_schema = 'mgab' and table_name = 'config' and column_name = 'modo') as v3`)).rows[0];
+  pronta = rg.ok; temSaida = rg.sd; temEstudo = rg.v3;
   if (!pronta) { cfg = null; return; }
-  const r = (await q(`select c.*, clock_timestamp() as agora,
+  const fl = temEstudo ? "where lista = 'maratona'" : '';
+  const ex = temEstudo ? `(select count(*)::int from mgab.questao where lista = 'extra') as nextra, (select count(distinct equipe)::int from mgab.acerto_estudo) as estudando,` : '0 as nextra, 0 as estudando,';
+  const r = (await q(`select c.*, clock_timestamp() as agora, ${ex}
       (select count(*)::int from mgab.equipe) as vagas, (select count(*)::int from mgab.equipe where nome is not null) as inscritas,
-      (select count(*)::int from mgab.questao) as nq, (select coalesce(sum(pontos),0)::int from mgab.questao) as total,
+      (select count(*)::int from mgab.questao ${fl}) as nq, (select coalesce(sum(pontos),0)::int from mgab.questao ${fl}) as total,
       (select count(*)::int from mgab.submissao) as envios from mgab.config c`)).rows[0];
   cfg = r; skew = +new Date(r.agora) - Date.now();
 }
@@ -4366,13 +4386,16 @@ function renderCtl(primeira) {
   const f = fase();
   if (!pronta) {
     $('ctFase').textContent = 'Maratona ainda não preparada'; $('ctSub').textContent = 'Escolha o arquivo maratona_setup.sql abaixo e clique em Preparar maratona.';
-    for (const b of ['bIni', 'bMais', 'bFim', 'bRev', 'bZera']) $(b).disabled = true; return;
+    for (const b of ['bIni', 'bMais', 'bFim', 'bRev', 'bZera', 'bEst', 'vGo']) $(b).disabled = true; $('esSt').textContent = ''; return;
   }
-  $('ctFase').textContent = { aguardando: 'Aguardando a largada', andamento: 'Em andamento', encerrada: cfg.revelado ? 'Encerrada · resultado revelado' : 'Encerrada · resultado ainda não revelado' }[f];
+  $('bEst').disabled = false; $('vGo').disabled = false;
+  $('bEst').textContent = estudo() ? 'Fechar modo estudo' : 'Abrir modo estudo';
+  $('esSt').textContent = !temEstudo ? '· este banco precisa da atualização (maratona_estudo.sql)' : estudo() ? `· ABERTO · ${cfg.estudando} acesso(s) já resolveram alguma questão · ${cfg.vagas - cfg.inscritas} vaga(s) livre(s) · PIN ${cfg.pin}` : `· fechado · ${cfg.nextra} questões novas prontas · ${cfg.vagas - cfg.inscritas} vaga(s) livre(s)`;
+  $('ctFase').textContent = estudo() ? 'Modo estudo aberto' : { aguardando: 'Aguardando a largada', andamento: 'Em andamento', encerrada: cfg.revelado ? 'Encerrada · resultado revelado' : 'Encerrada · resultado ainda não revelado' }[f];
   $('ctSub').textContent = `${cfg.inscritas} equipe(s) inscrita(s) de ${cfg.vagas} vagas · ${cfg.nq} questões · ${cfg.total} pontos · ${cfg.envios} envios` +
     (cfg.inicio ? ` · início ${hora(cfg.inicio)} · congela ${hora(congela())} · fim ${hora(cfg.fim)}` : '');
-  $('bIni').disabled = f !== 'aguardando'; $('bMais').disabled = f !== 'andamento'; $('bFim').disabled = f !== 'andamento';
-  $('bRev').disabled = f !== 'encerrada' || cfg.revelado; $('bZera').disabled = false;
+  $('bIni').disabled = estudo() || f !== 'aguardando'; $('bMais').disabled = estudo() || f !== 'andamento'; $('bFim').disabled = estudo() || f !== 'andamento';
+  $('bRev').disabled = estudo() || f !== 'encerrada' || cfg.revelado; $('bZera').disabled = false;
   if (primeira || document.activeElement !== $('cPin')) { $('cPin').value = cfg.pin; }
   if (primeira) { $('cDur').value = cfg.duracao_min; $('cCong').value = cfg.congela_min; }
 }
@@ -4407,8 +4430,8 @@ $('bRev').onclick = () => exclusive(async () => {
   await q('update mgab.config set revelado = true'); await refresh(false); aba('pl');
 });
 $('bZera').onclick = () => exclusive(async () => {
-  if (!confirm('Zerar todos os envios e pontos e voltar o relógio para "aguardando"? As equipes inscritas continuam.')) return;
-  await q('truncate mgab.submissao, mgab.acerto'); if (temSaida) await q('truncate mgab.saida'); await q('update mgab.config set inicio = null, fim = null, congela = null, revelado = false'); await refresh(false);
+  if (!confirm('Zerar todos os envios e pontos (da maratona e do modo estudo) e voltar o relógio para "aguardando"? As inscrições continuam.')) return;
+  await q('truncate mgab.submissao, mgab.acerto'); if (temSaida) await q('truncate mgab.saida'); if (temEstudo) await q('truncate mgab.acerto_estudo'); await q('update mgab.config set inicio = null, fim = null, congela = null, revelado = false'); await refresh(false);
 });
 
 // ------------------------------------------------------------ preparo
@@ -4420,7 +4443,8 @@ const senhaCurta = () => {
     if (/[a-z]/.test(s) && /[A-Z]/.test(s) && /[0-9]/.test(s)) return s.match(/.{4}/g).join('-');
   }
 };
-const codEq = (i) => 'eq' + String(i).padStart(2, '0');
+const codEq = (i) => 'eq' + String(i).padStart(2, '0');   // eq01 … eq99, eq100 …
+const numEq = (g) => +g.slice(2);
 async function criaEquipe(g) {
   const senha = senhaCurta(), G = C.ident(g);
   await q(`drop schema if exists ${G} cascade`);
@@ -4444,7 +4468,7 @@ async function removeEquipe(g) {
   await q(`drop schema if exists ${G} cascade`);
   if ((await q('select 1 from pg_roles where rolname = $1', [g])).rowCount) { await q(`drop owned by ${G}`); await q(`drop role ${G}`); }
 }
-const equipesNoBanco = async () => (await q("select rolname::text as r from pg_roles where rolname ~ '^eq[0-9]{2}$' order by 1")).rows.map((x) => x.r);
+const equipesNoBanco = async () => (await q("select rolname::text as r from pg_roles where rolname ~ '^eq[0-9]{2,3}$' order by length(rolname), 1")).rows.map((x) => x.r);
 $('pGo').onclick = () => exclusive(async () => {
   const f = $('pArq').files[0], n = +$('pN').value;
   $('pLog').textContent = '';
@@ -4463,14 +4487,62 @@ $('pGo').onclick = () => exclusive(async () => {
     }
     plog('Base, questões e funções criadas. Resultado esperado de cada questão calculado.');
     for (let i = 1; i <= n; i++) { await criaEquipe(codEq(i)); }
-    for (const g of await equipesNoBanco()) if (+g.slice(2) > n) await removeEquipe(g);
+    for (const g of await equipesNoBanco()) if (numEq(g) > n) await removeEquipe(g);
     const pin = String(1000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 9000));
     await q('update mgab.config set pin = $1', [pin]);
     plog(`${n} vagas de equipe criadas (eq01 a ${codEq(n)}). PIN sorteado: ${pin}.`);
-    const g = (await q("select count(*)::int as n, sum(pontos)::int as p, count(*) filter (where tipo <> 'ddl' and hu is null)::int as falta from mgab.questao")).rows[0];
-    plog(`${g.n} questões, ${g.p} pontos.` + (g.falta ? ` ATENÇÃO: ${g.falta} sem resultado esperado.` : ' Pronto.'));
+    const g = (await q("select count(*) filter (where lista = 'maratona')::int as n, sum(pontos) filter (where lista = 'maratona')::int as p, count(*) filter (where lista = 'extra')::int as ex, count(*) filter (where tipo <> 'ddl' and hu is null)::int as falta from mgab.questao")).rows[0];
+    plog(`${g.n} questões na maratona (${g.p} pontos) e mais ${g.ex} para o modo estudo.` + (g.falta ? ` ATENÇÃO: ${g.falta} sem resultado esperado.` : ' Pronto.'));
   } catch (e) { plog('ERRO: ' + e.message); }
   $('pGo').disabled = false; await refresh(true);
+});
+const elog = (m) => { $('eLog').textContent += m + '\n'; $('eLog').scrollTop = 1e9; };
+$('bEst').onclick = () => exclusive(async () => {
+  $('eLog').textContent = '';
+  if (!temEstudo) { elog('Este banco foi preparado com uma versão anterior. Escolha o arquivo maratona_estudo.sql e clique em "Aplicar atualização" primeiro.'); return; }
+  if (estudo()) {
+    if (!confirm('Fechar o modo estudo? Os alunos deixam de ver as questões e as respostas. O progresso de estudo deles fica guardado.')) return;
+    await q("update mgab.config set modo = 'maratona'");
+  } else {
+    const f = fase();
+    const aviso = f === 'encerrada' ? '' : 'ATENÇÃO: a maratona ainda NÃO foi realizada ou não terminou. ';
+    if (!confirm(aviso + 'Abrir o modo estudo mostra todas as questões e libera as respostas do gabarito para quem tiver acesso. Continuar?')) return;
+    await q("update mgab.config set modo = 'estudo'");
+    elog(`Modo estudo aberto. Passe aos alunos o endereço da página e o PIN ${cfg.pin}.`);
+  }
+  await refresh(false);
+});
+$('vGo').onclick = () => exclusive(async () => {
+  $('eLog').textContent = '';
+  const k = +$('vN').value;
+  if (!(k >= 1 && k <= 120)) { elog('Quantidade inválida.'); return; }
+  $('vGo').disabled = true;
+  try {
+    const atuais = (await q('select codigo from mgab.equipe')).rows.map((x) => numEq(x.codigo));
+    const ini = Math.max(0, ...atuais) + 1;
+    if (ini + k - 1 > 250) throw new Error('limite de 250 vagas no total');
+    elog(`Criando ${k} vagas (${codEq(ini)} a ${codEq(ini + k - 1)})…`);
+    for (let i = ini; i < ini + k; i++) await criaEquipe(codEq(i));
+    elog('Pronto.');
+  } catch (e) { elog('ERRO: ' + e.message); }
+  $('vGo').disabled = false; await refresh(false);
+});
+$('uGo').onclick = () => exclusive(async () => {
+  $('eLog').textContent = '';
+  const f = $('uArq').files[0];
+  if (!f) { elog('Escolha o arquivo maratona_estudo.sql.'); return; }
+  $('uGo').disabled = true;
+  try {
+    const txt = await f.text();
+    if (!/ATUALIZAÇÃO para o modo estudo/.test(txt)) throw new Error('este não é o arquivo maratona_estudo.sql (para preparar do zero use o maratona_setup.sql em Preparo)');
+    const stmts = C.splitSQL(txt);
+    elog(`Executando ${stmts.length} comandos…`);
+    await q('set client_min_messages = warning');
+    for (const s of stmts) { try { await q(s.sql); } catch (e) { throw new Error(`linha ${s.line}: ${e.message}`); } }
+    const g = (await q("select count(*) filter (where lista = 'maratona')::int as n, count(*) filter (where lista = 'extra')::int as ex, (select count(*)::int from mgab.acerto) as ac, (select count(*)::int from mgab.equipe where nome is not null) as eq from mgab.questao")).rows[0];
+    elog(`Atualização aplicada. ${g.n} questões da maratona e ${g.ex} novas. Mantidos: ${g.eq} inscrição(ões) e ${g.ac} acerto(s) da maratona.`);
+  } catch (e) { elog('ERRO: ' + e.message); }
+  $('uGo').disabled = false; questoes = []; await refresh(true);
 });
 $('bNuke').onclick = () => exclusive(async () => {
   if (prompt('Isso remove do banco tudo o que é da maratona (equipes, base e resultados). Digite APAGAR para confirmar.') !== 'APAGAR') return;
@@ -4492,12 +4564,13 @@ async function loadPlacar() {
   const f = fase(), cg = congela();
   const congelado = !cfg.revelado && cg && agora() >= cg;
   const corte = congelado && !$('plReal').checked ? new Date(cg).toISOString() : null;
-  if (!questoes.length) questoes = (await q('select codigo, pontos from mgab.questao order by ordem')).rows;
+  if (!questoes.length) questoes = (await q(`select codigo, pontos from mgab.questao ${temEstudo ? "where lista = 'maratona'" : ''} order by ordem`)).rows;
   const r = (await q(`
     select e.codigo, e.nome, coalesce(e.integrantes, '') as integrantes, coalesce(sum(a.pontos), 0)::int as pontos, count(a.questao)::int as resolvidas,
            max(a.ts) as ultimo, coalesce(array_agg(a.questao) filter (where a.questao is not null), '{}') as questoes
       from mgab.equipe e left join mgab.acerto a on a.equipe = e.codigo and ($1::timestamptz is null or a.ts < $1)
-     where e.nome is not null group by e.codigo, e.nome, e.integrantes
+     where e.nome is not null and not exists (select 1 from mgab.config c where c.fim is not null and e.inscrita_em > c.fim)
+     group by e.codigo, e.nome, e.integrantes
      order by 4 desc, 6 asc nulls last, 2`, [corte])).rows;
   ultimoPlacar = r;
   // faixa
@@ -4547,21 +4620,22 @@ async function loadEquipes() {
        (select count(distinct aparelho)::int from mgab.saida x where x.equipe = e.codigo) as aps` : '0 as saidas, 0 as longas, 0 as fora, 0 as aps';
   const r = (await q(`select e.codigo, e.senha, e.nome, e.integrantes, e.inscrita_em,
        (select count(*)::int from mgab.submissao s where s.equipe = e.codigo) as envios,
-       (select coalesce(sum(pontos),0)::int from mgab.acerto a where a.equipe = e.codigo) as pontos, ${sd}
-     from mgab.equipe e order by (e.nome is null), e.codigo`)).rows;
-  $('eq').innerHTML = '<tr><th>Código</th><th>Senha</th><th>Equipe</th><th>Integrantes</th><th>Inscrita</th><th>Envios</th><th>Pontos</th><th>Saídas da página</th><th>Tempo fora</th><th></th></tr>' +
+       (select coalesce(sum(pontos),0)::int from mgab.acerto a where a.equipe = e.codigo) as pontos,
+       ${temEstudo ? '(select count(*)::int from mgab.acerto_estudo a where a.equipe = e.codigo)' : '0'} as est, ${sd}
+     from mgab.equipe e order by (e.nome is null), length(e.codigo), e.codigo`)).rows;
+  $('eq').innerHTML = '<tr><th>Código</th><th>Senha</th><th>Equipe ou aluno</th><th>Integrantes</th><th>Inscrita</th><th>Envios</th><th>Pontos</th><th>Estudo</th><th>Saídas da página</th><th>Tempo fora</th><th></th></tr>' +
     r.map((x) => `<tr><td><b>${esc(x.codigo)}</b></td><td style="font-family:ui-monospace,Menlo,monospace">${esc(x.senha)}</td><td>${x.nome ? esc(x.nome) : '<span class="muted">vaga livre</span>'}</td>
-      <td>${esc(x.integrantes || '').replace(/\n/g, '<br>')}</td><td class="num">${x.inscrita_em ? hora(x.inscrita_em) : ''}</td><td class="num">${x.envios}</td><td class="num">${x.pontos}</td>
+      <td>${esc(x.integrantes || '').replace(/\n/g, '<br>')}</td><td class="num">${x.inscrita_em ? hora(x.inscrita_em) : ''}</td><td class="num">${x.envios}</td><td class="num">${x.pontos}</td><td class="num">${x.est ? x.est + ' resolvida(s)' : ''}</td>
       <td class="num">${x.saidas ? `${x.saidas} <span class="muted">(${x.longas} de 20 s ou mais, ${x.aps} aparelho(s))</span>` : ''}</td><td class="num">${x.fora ? dur(x.fora) : ''}</td>
       <td>${x.nome ? `<button class="btn small" data-lib="${esc(x.codigo)}">Liberar vaga</button>` : ''}</td></tr>`).join('') +
-    (temSaida ? '' : '<tr><td colspan="10" class="muted">O registro de saídas da página só aparece depois de preparar a maratona de novo com o maratona_setup.sql atualizado.</td></tr>');
+    (temSaida ? '' : '<tr><td colspan="11" class="muted">O registro de saídas da página só aparece depois de preparar a maratona de novo com o maratona_setup.sql atualizado.</td></tr>');
 }
 $('eq').onclick = (ev) => {
   const b = ev.target.closest('[data-lib]'); if (!b) return;
   exclusive(async () => {
     const g = b.dataset.lib;
     if (!confirm(`Desfazer a inscrição da ${g}? Envios, pontos e tabelas dela serão apagados.`)) return;
-    await q('delete from mgab.submissao where equipe = $1', [g]); await q('delete from mgab.acerto where equipe = $1', [g]); if (temSaida) await q('delete from mgab.saida where equipe = $1', [g]);
+    await q('delete from mgab.submissao where equipe = $1', [g]); await q('delete from mgab.acerto where equipe = $1', [g]); if (temSaida) await q('delete from mgab.saida where equipe = $1', [g]); if (temEstudo) await q('delete from mgab.acerto_estudo where equipe = $1', [g]);
     await criaEquipe(g); await loadEquipes(); await refresh(false);
   });
 };
@@ -4569,13 +4643,13 @@ $('eq').onclick = (ev) => {
 // ------------------------------------------------------------ submissões
 async function loadSub() {
   if (!pronta) { $('sb').innerHTML = '<div class="card muted">Maratona ainda não preparada.</div>'; return; }
-  const selE = $('sbEq').value, selQ = $('sbQ').value;
+  const selE = $('sbEq').value, selQ = $('sbQ').value, selM = temEstudo ? $('sbModo').value : '';
   const es = (await q('select codigo, nome from mgab.equipe where nome is not null order by nome')).rows;
-  $('sbEq').innerHTML = '<option value="">todas as equipes</option>' + es.map((x) => `<option value="${esc(x.codigo)}" ${x.codigo === selE ? 'selected' : ''}>${esc(x.nome)} (${esc(x.codigo)})</option>`).join('');
-  const qs = (await q('select codigo from mgab.questao order by ordem')).rows;
+  $('sbEq').innerHTML = '<option value="">todas as equipes e alunos</option>' + es.map((x) => `<option value="${esc(x.codigo)}" ${x.codigo === selE ? 'selected' : ''}>${esc(x.nome)} (${esc(x.codigo)})</option>`).join('');
+  const qs = (await q('select codigo from mgab.questao order by bloco, ordem')).rows;
   $('sbQ').innerHTML = '<option value="">todas as questões</option>' + qs.map((x) => `<option ${x.codigo === selQ ? 'selected' : ''}>${esc(x.codigo)}</option>`).join('');
   const r = (await q(`select s.id, s.ts, s.equipe, e.nome, s.questao, s.ok, s.msg, s.sql from mgab.submissao s left join mgab.equipe e on e.codigo = s.equipe
-     where ($1 = '' or s.equipe = $1) and ($2 = '' or s.questao = $2) and (not $3 or s.ok) order by s.id desc limit 300`, [selE, selQ, $('sbOk').checked])).rows;
+     where ($1 = '' or s.equipe = $1) and ($2 = '' or s.questao = $2) and (not $3 or s.ok) ${selM ? "and s.modo = '" + (selM === 'estudo' ? 'estudo' : 'maratona') + "'" : ''} order by s.id desc limit 300`, [selE, selQ, $('sbOk').checked])).rows;
   $('sbN').textContent = r.length + ' envio(s) mostrados';
   let saidasHTML = '';
   if (selE && temSaida) {
@@ -4589,14 +4663,15 @@ async function loadSub() {
     : '<div class="card muted">Nenhum envio.</div>';
   $('sb').innerHTML = saidasHTML + $('sb').innerHTML;
 }
-$('sbRef').onclick = () => exclusive(loadSub); $('sbEq').onchange = () => exclusive(loadSub); $('sbQ').onchange = () => exclusive(loadSub); $('sbOk').onchange = () => exclusive(loadSub);
+$('sbRef').onclick = () => exclusive(loadSub); $('sbEq').onchange = () => exclusive(loadSub); $('sbQ').onchange = () => exclusive(loadSub); $('sbOk').onchange = () => exclusive(loadSub); $('sbModo').onchange = () => exclusive(loadSub);
 
 // ------------------------------------------------------------ gabarito
 async function loadGab() {
   if (!pronta) { $('gb').innerHTML = '<div class="card muted">Maratona ainda não preparada.</div>'; return; }
   const r = (await q(`select q.*, (select count(*)::int from mgab.acerto a where a.questao = q.codigo) as acertos,
-       (select count(distinct equipe)::int from mgab.submissao s where s.questao = q.codigo) as tentaram from mgab.questao q order by ordem`)).rows;
-  $('gb').innerHTML = r.map((x) => `<div class="card"><div class="row"><b class="grow">${esc(x.codigo)} · ${esc(x.titulo)} <span class="muted">(${esc(x.nivel)}, ${x.pontos} pts)</span></b><span class="muted">${x.acertos} acerto(s) · ${x.tentaram} equipe(s) tentaram</span></div>
+       (select count(distinct equipe)::int from mgab.submissao s where s.questao = q.codigo) as tentaram,
+       ${temEstudo ? '(select count(*)::int from mgab.acerto_estudo a where a.questao = q.codigo)' : '0'} as est from mgab.questao q order by ${temEstudo ? 'lista desc, ' : ''}ordem`)).rows;
+  $('gb').innerHTML = r.map((x) => `<div class="card"><div class="row"><b class="grow">${esc(x.codigo)} · ${esc(x.titulo)} <span class="muted">(${esc(x.nivel)}, ${x.pontos} pts${x.lista === 'extra' ? ', só no modo estudo' : ''})</span></b><span class="muted">${x.lista === 'extra' ? '' : x.acertos + ' acerto(s) na maratona · '}${x.tentaram} tentaram${x.est ? ' · ' + x.est + ' acerto(s) no estudo' : ''}</span></div>
     <div style="white-space:pre-wrap;margin-top:6px">${esc(x.enunciado)}</div>${x.preparo ? `<div class="muted" style="margin-top:6px">Preparo</div><pre class="sqlv">${esc(x.preparo)}</pre>` : ''}
     <div class="muted" style="margin-top:6px">Gabarito${x.n != null ? ` · ${x.n} linha(s)` : ''}</div><pre class="sqlv">${esc(x.gabarito)}</pre></div>`).join('');
 }
