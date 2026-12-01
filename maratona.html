@@ -105,8 +105,10 @@ table.placar td.n{text-align:right;font-variant-numeric:tabular-nums;white-space
 .seg button.sel{background:var(--navy);color:#fff;border-color:var(--navy)}
 .qrbox svg{width:180px;height:180px;background:#fff;border-radius:8px;padding:6px}
 .big{font:700 22px ui-monospace,Menlo,monospace;letter-spacing:.06em}
-body{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
-textarea,input,#eqCod,#eqSen{-webkit-user-select:text;user-select:text}
+body.restrito{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+body.restrito textarea,body.restrito input,body.restrito #eqCod,body.restrito #eqSen{-webkit-user-select:text;user-select:text}
+.tagn{display:inline-block;font-size:11px;border-radius:999px;padding:0 7px;background:var(--warn-bg);color:var(--warn);margin-left:6px;font-weight:600}
+pre.gab{background:var(--code-bg);padding:10px;border-radius:8px;font:13px/1.45 ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;word-break:break-word;margin:8px 0}
 #eqSen{font-size:16px;letter-spacing:.02em;word-break:break-all}
 .prog{height:8px;background:var(--pend-bg);border-radius:4px;overflow:hidden;margin-top:6px}
 .prog>i{display:block;height:100%;background:var(--ok)}
@@ -124,12 +126,12 @@ textarea,input,#eqCod,#eqSen{-webkit-user-select:text;user-select:text}
   <section id="login" class="login hidden">
     <div class="seg" id="lgSeg"><button data-m="nova" class="sel">Criar equipe</button><button data-m="entrar">Entrar em uma equipe</button></div>
     <div class="card" id="lgNova">
-      <p class="muted" style="margin-top:0">Só uma pessoa cria a equipe. Depois ela compartilha o código e a senha com as demais.</p>
-      <label for="eqNome">Nome da equipe</label>
-      <input id="eqNome" maxlength="24" autocomplete="off" placeholder="ex.: Os Joins">
+      <p class="muted" style="margin-top:0"><b>Maratona:</b> só uma pessoa cria a equipe e depois compartilha o código e a senha com as demais.<br><b>Modo estudo:</b> cada aluno cria o seu acesso, usando o próprio nome.</p>
+      <label for="eqNome">Nome da equipe (ou o seu nome, no modo estudo)</label>
+      <input id="eqNome" maxlength="40" autocomplete="off" placeholder="ex.: Os Joins">
       <label for="eqInt">Integrantes (nome completo, um por linha)</label>
       <textarea id="eqInt" rows="4" style="padding:8px"></textarea>
-      <label for="eqPin">PIN da maratona (está no telão)</label>
+      <label for="eqPin">PIN (está no telão ou foi enviado pelo professor)</label>
       <input id="eqPin" inputmode="numeric" autocomplete="off" maxlength="8">
       <div class="row" style="margin-top:12px"><button class="btn primary grow" id="eqGo">Criar equipe</button></div>
       <p class="muted" id="eqMsg"></p>
@@ -174,7 +176,9 @@ textarea,input,#eqCod,#eqSen{-webkit-user-select:text;user-select:text}
           </div>
           <p class="muted" style="margin:6px 0 0" id="quRodape"></p>
         </div>
+        <div class="row hidden" id="quRespBox" style="margin-bottom:10px"><button class="btn small" id="quResp">Ver resposta do gabarito</button><span class="muted">liberada porque você acertou ou já tentou 3 vezes</span></div>
         <div id="ver"></div>
+        <div id="resp"></div>
         <div id="out"></div>
       </div>
     </div>
@@ -4428,32 +4432,39 @@ $('logout').onclick = () => {
 // ---------- estado da maratona e relógio
 let est = null, skew = 0, questoes = [], cur = null, pollT = null;
 const agora = () => Date.now() + skew;
+const estudo = () => !!est && est.modo === 'estudo';
 const fase = () => {
+  if (estudo()) return 'andamento';   // no modo estudo não há relógio: tudo fica aberto
   if (!est || !est.inicio || agora() < +new Date(est.inicio)) return 'aguardando';
   return agora() < +new Date(est.fim) ? 'andamento' : 'encerrada';
 };
 async function loadEstado(bg) {
   const r = await q('select maratona.estado() as e', [], bg);
   est = r.rows[0].e; skew = +new Date(est.agora) - Date.now();
+  document.body.classList.toggle('restrito', !estudo());
+  $('tabs').children[1].classList.toggle('hidden', estudo());
   return est;
 }
 function tick() {
   const t = $('timer'); if (!est) return;
   const f = fase();
   t.classList.remove('hidden');
-  if (f === 'aguardando') { t.textContent = 'aguardando'; t.classList.remove('fim'); }
+  if (estudo()) { t.textContent = 'modo estudo'; t.classList.remove('fim'); }
+  else if (f === 'aguardando') { t.textContent = 'aguardando'; t.classList.remove('fim'); }
   else if (f === 'encerrada') { t.textContent = 'encerrada'; t.classList.add('fim'); }
   else {
     const s = Math.max(0, Math.floor((+new Date(est.fim) - agora()) / 1000));
     t.textContent = '⏱ ' + String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
     t.classList.toggle('fim', s < 300);
   }
-  if (f !== tick.ultima) { const antes = tick.ultima; tick.ultima = f; if (antes) mudouFase(); }
+  const chave = f + (estudo() ? '/estudo' : '');
+  if (chave !== tick.ultima) { const antes = tick.ultima; tick.ultima = chave; if (antes) mudouFase(); }
 }
 setInterval(tick, 1000);
 async function mudouFase() {
   try { await loadEstado(); await loadQuestoes(); } catch {}
   renderAviso(); renderLista(); if (cur) abrir(cur.codigo, true);
+  if (estudo()) { toast('Modo estudo aberto.'); if (!$('t-pl').classList.contains('hidden')) $('tabs').children[0].click(); return; }
   if (fase() === 'andamento') toast('Valendo! Boa maratona.');
   if (fase() === 'encerrada') toast('Tempo esgotado. Maratona encerrada.');
 }
@@ -4474,12 +4485,12 @@ async function start(nova) {
     $('login').classList.add('hidden'); $('app').classList.remove('hidden');
     $('whoTxt').textContent = est.equipe.nome;
     renderEquipe();
-    tick.ultima = fase(); tick();
+    tick.ultima = fase() + (estudo() ? '/estudo' : ''); tick();
     await loadQuestoes();
     renderAviso(); renderLista();
     agendaPoll();
     if (store.get('saiu') && !document.hidden) voltou();   // a página foi fechada ou recarregada enquanto estava fora
-    if (nova) { $('tabs').children[3].click(); toast('Equipe criada! Compartilhe o código e a senha.'); }
+    if (nova) { $('tabs').children[3].click(); toast(estudo() ? 'Acesso criado! Anote o código e a senha para voltar depois.' : 'Equipe criada! Compartilhe o código e a senha.'); }
   } catch (e) {
     alive = false;
     const m = errMsg(e);
@@ -4504,7 +4515,8 @@ async function loadQuestoes() {
 }
 function renderAviso() {
   const f = fase(); let h = '';
-  if (f === 'aguardando') h = '<div class="banner info"><b>A maratona ainda não começou.</b><br>As questões aparecem aqui assim que o professor der a largada. Enquanto isso, conheça a base de dados na aba Tabelas e confira o código da equipe na aba Equipe.</div>';
+  if (estudo()) h = '<div class="banner info"><b>Modo estudo.</b> Sem relógio, sem placar e sem pontuação. São as questões da maratona e uma lista nova. A correção é automática, e a resposta do gabarito é liberada depois que você acerta ou erra 3 vezes. Resolva de verdade antes de olhar: na prova não tem botão.</div>';
+  else if (f === 'aguardando') h = '<div class="banner info"><b>A maratona ainda não começou.</b><br>As questões aparecem aqui assim que o professor der a largada. Enquanto isso, conheça a base de dados na aba Tabelas e confira o código da equipe na aba Equipe.</div>';
   else if (f === 'encerrada') h = '<div class="banner"><b>Maratona encerrada.</b> Não é mais possível enviar respostas. O resultado final sai no telão.</div>';
   $('qsAviso').innerHTML = h;
 }
@@ -4513,12 +4525,15 @@ function renderLista() {
   if (!questoes.length) { box.innerHTML = ''; return; }
   const pts = questoes.filter((x) => x.resolvida).reduce((s, x) => s + x.pontos, 0), tot = questoes.reduce((s, x) => s + x.pontos, 0);
   const nres = questoes.filter((x) => x.resolvida).length;
-  let h = `<div class="card"><div class="row"><div class="grow"><span class="score">${pts}</span> <span class="muted">de ${tot} pontos</span></div><span class="muted">${nres} de ${questoes.length} questões</span></div><div class="prog"><i style="width:${(pts / tot) * 100}%"></i></div></div>`;
+  const es = estudo();
+  let h = es
+    ? `<div class="card"><div class="row"><div class="grow"><span class="score">${nres}</span> <span class="muted">de ${questoes.length} questões resolvidas</span></div></div><div class="prog"><i style="width:${(nres / questoes.length) * 100}%"></i></div></div>`
+    : `<div class="card"><div class="row"><div class="grow"><span class="score">${pts}</span> <span class="muted">de ${tot} pontos</span></div><span class="muted">${nres} de ${questoes.length} questões</span></div><div class="prog"><i style="width:${(pts / tot) * 100}%"></i></div></div>`;
   for (const b of [...new Set(questoes.map((x) => x.bloco))]) {
     h += `<h2>${esc(b)}</h2><div class="card" style="padding:4px 10px">` + questoes.filter((x) => x.bloco === b).map((x) =>
       `<div class="qrow ${x.resolvida ? 'ok' : ''}" data-q="${esc(x.codigo)}"><div class="qcod">${x.resolvida ? '✓' : esc(x.codigo)}</div>
-       <div class="qtit">${esc(x.codigo)} · ${esc(x.titulo)}<small>${esc(x.nivel)}${x.tentativas && !x.resolvida ? ' · ' + x.tentativas + ' tentativa(s)' : ''}</small></div>
-       <div class="pts">${x.pontos} pts</div></div>`).join('') + '</div>';
+       <div class="qtit">${esc(x.codigo)} · ${esc(x.titulo)}${x.lista === 'extra' ? '<span class="tagn">nova</span>' : ''}<small>${esc(x.nivel)}${x.tentativas && !x.resolvida ? ' · ' + x.tentativas + ' tentativa(s)' : ''}</small></div>
+       <div class="pts">${es ? '' : x.pontos + ' pts'}</div></div>`).join('') + '</div>';
   }
   box.innerHTML = h;
 }
@@ -4527,8 +4542,14 @@ $('voltar').onclick = () => { cur = null; $('qsUma').classList.add('hidden'); $(
 $('prox').onclick = () => { const i = questoes.findIndex((x) => x.codigo === cur.codigo); abrir(questoes[(i + 1) % questoes.length].codigo); };
 
 const md = (t) => {
-  const out = []; let ul = false;
+  const out = []; let ul = false, code = null;
   for (const ln of String(t).split('\n')) {
+    if (ln.trim() === '```') {   // bloco de código
+      if (code === null) { if (ul) { out.push('</ul>'); ul = false; } code = []; }
+      else { out.push('<pre class="gab">' + esc(code.join('\n')) + '</pre>'); code = null; }
+      continue;
+    }
+    if (code !== null) { code.push(ln); continue; }
     const l = esc(ln).replace(/`([^`]+)`/g, '<code>$1</code>');
     if (/^- /.test(ln)) { if (!ul) { out.push('<ul>'); ul = true; } out.push('<li>' + l.slice(2) + '</li>'); }
     else { if (ul) { out.push('</ul>'); ul = false; } out.push('<div>' + l + '</div>'); }
@@ -4542,6 +4563,7 @@ const SIMB = [';', '(', ')', ',', "'", '_', '*', '=', '.', '<', '>'];
 const CHIPS = {
   ddl: [...SIMB, 'CREATE TABLE ', 'PRIMARY KEY', 'REFERENCES ', 'NOT NULL', 'VARCHAR()', 'INTEGER', 'NUMERIC(6,2)', 'DATE', 'BOOLEAN', 'UNIQUE', 'CHECK ()', 'DEFAULT ', 'FOREIGN KEY ()', 'ON DELETE CASCADE', 'ALTER TABLE ', 'ADD COLUMN ', 'ADD CONSTRAINT ', 'DROP TABLE ', 'IN ()', 'BETWEEN ', 'AND '],
   dml: [...SIMB, 'INSERT INTO ', 'VALUES ()', 'UPDATE ', 'SET ', 'DELETE FROM ', 'WHERE ', 'SELECT ', 'FROM ', 'JOIN ', 'ON ', 'GROUP BY ', 'HAVING ', 'COUNT(*)', 'AND ', 'NOT EXISTS ()', 'NOT IN ()', 'NULL', ...BASE.map((t) => t + ' ')],
+  visao: [...SIMB, 'CREATE VIEW ', 'AS ', 'CREATE OR REPLACE VIEW ', 'DROP VIEW ', 'SELECT ', 'FROM ', 'WHERE ', 'JOIN ', 'ON ', 'LEFT JOIN ', 'GROUP BY ', 'COUNT()', 'SUM()', 'AVG()', 'ROUND(, 2)', 'COALESCE(, 0)', 'AND ', ...BASE.map((t) => t + ' ')],
   consulta: [...SIMB, 'SELECT ', 'FROM ', 'WHERE ', 'JOIN ', 'ON ', 'LEFT JOIN ', 'GROUP BY ', 'HAVING ', 'ORDER BY ', 'DESC', 'DISTINCT ', 'AND ', 'OR ', 'NOT ', 'COUNT(*)', 'SUM()', 'AVG()', 'MAX()', 'ROUND(, 2)', 'IN ()', 'EXISTS ()', 'LIKE ', 'IS NULL', 'AS ', 'EXCEPT', 'UNION', ...BASE.map((t) => t + ' ')],
 };
 function renderChips(tipo) {
@@ -4561,16 +4583,16 @@ function renderChips(tipo) {
 const salvaRascunho = () => { if (cur) store.set('r.' + cur.codigo, ta.value); };
 // ---------- atrito contra cola: sem colar, sem copiar
 let taAnt = '';
-const semColar = (e) => { e.preventDefault(); toast('Colar está desativado na maratona. Digite o comando.'); };
+const semColar = (e) => { if (estudo()) return; e.preventDefault(); toast('Colar está desativado na maratona. Digite o comando.'); };
 ta.addEventListener('paste', semColar); ta.addEventListener('drop', semColar);
 ta.addEventListener('beforeinput', (e) => { if (/^insertFrom(Paste|Drop|Yank)/.test(e.inputType || '')) semColar(e); });
 ta.addEventListener('input', () => {
   // alguns teclados colam sem disparar o evento de colar: um salto grande de texto de uma vez só é desfeito
-  if (ta.value.length - taAnt.length > 30) { ta.value = taAnt; toast('Colar está desativado na maratona. Digite o comando.'); return; }
+  if (!estudo() && ta.value.length - taAnt.length > 30) { ta.value = taAnt; toast('Colar está desativado na maratona. Digite o comando.'); return; }
   taAnt = ta.value; salvaRascunho();
 });
-for (const ev of ['copy', 'cut']) document.addEventListener(ev, (e) => { if (!e.target.closest || !e.target.closest('#t-eq, #login')) e.preventDefault(); });
-document.addEventListener('contextmenu', (e) => { if (e.target.closest && e.target.closest('.enun, #t-tb, #out')) e.preventDefault(); });
+for (const ev of ['copy', 'cut']) document.addEventListener(ev, (e) => { if (!est || estudo()) return; if (!e.target.closest || !e.target.closest('#t-eq, #login')) e.preventDefault(); });
+document.addEventListener('contextmenu', (e) => { if (!est || estudo()) return; if (e.target.closest && e.target.closest('.enun, #t-tb, #out')) e.preventDefault(); });
 ta.addEventListener('keydown', (e) => { if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); run(); } });
 
 function abrir(codigo, manter) {
@@ -4578,22 +4600,25 @@ function abrir(codigo, manter) {
   cur = x;
   $('qsLista').classList.add('hidden'); $('qsUma').classList.remove('hidden');
   $('quTit').innerHTML = `${esc(x.codigo)} · ${esc(x.titulo)}<span class="nivel">${esc(x.nivel)}</span>`;
-  $('quPts').textContent = (x.resolvida ? '✓ ' : '') + x.pontos + ' pts';
+  $('quPts').textContent = estudo() ? (x.resolvida ? '✓ resolvida' : '') : (x.resolvida ? '✓ ' : '') + x.pontos + ' pts';
   $('quPts').style.color = x.resolvida ? 'var(--ok)' : '';
   $('quEnun').innerHTML = md(x.enunciado);
   const fim = fase() !== 'andamento';
   const dica = {
     ddl: 'Escreva os comandos, toque em <b>Executar</b> e depois em <b>Corrigir</b>. A correção confere as tabelas que já existem no banco da equipe (aba Tabelas).',
     dml: 'Toque em <b>Preparar tabelas</b>, escreva e <b>execute</b> seu comando e depois toque em <b>Corrigir</b>. Se errar, prepare as tabelas de novo para recomeçar do zero.',
+    visao: 'Escreva o CREATE VIEW com o nome e as colunas pedidos, toque em <b>Executar</b> e depois em <b>Corrigir</b>. Para refazer, use CREATE OR REPLACE VIEW ou DROP VIEW.',
     consulta: `O SELECT que estiver no editor é enviado como resposta. A consulta deve devolver <b>${x.ncols} coluna(s)</b>, na ordem pedida.` + (x.ordenada ? ' <b>A ordem das linhas é conferida.</b>' : ' A ordem das linhas não importa.'),
   }[x.tipo];
   $('quDica').innerHTML = dica;
   $('quPrepBox').classList.toggle('hidden', x.tipo !== 'dml'); $('quPrepMsg').textContent = '';
   $('send').textContent = x.tipo === 'consulta' ? '✔ Enviar resposta' : '✔ Corrigir';
   $('send').disabled = fim; $('quPrep').disabled = fim;
-  $('quRodape').textContent = fim ? 'Envios fechados.' : 'Não há desconto por tentativa errada. No empate, vence quem pontuou primeiro. Copiar e colar estão desativados, e as saídas desta página ficam registradas para o professor.';
-  ta.placeholder = { ddl: 'create table ... (\n  ...\n);', dml: 'insert / update / delete ...', consulta: 'select ...\nfrom ...' }[x.tipo];
-  if (!manter) { ta.value = store.get('r.' + x.codigo) || ''; taAnt = ta.value; $('ver').innerHTML = ''; $('out').innerHTML = ''; window.scrollTo(0, 0); }
+  $('quRodape').textContent = fim ? 'Envios fechados.' : estudo() ? 'Modo estudo: tente quantas vezes quiser. A resposta do gabarito é liberada depois de acertar ou de 3 tentativas erradas.'
+    : 'Não há desconto por tentativa errada. No empate, vence quem pontuou primeiro. Copiar e colar estão desativados, e as saídas desta página ficam registradas para o professor.';
+  $('quRespBox').classList.toggle('hidden', !x.pode_ver);
+  ta.placeholder = { ddl: 'create table ... (\n  ...\n);', dml: 'insert / update / delete ...', consulta: 'select ...\nfrom ...', visao: 'create view nome as\nselect ...' }[x.tipo];
+  if (!manter) { ta.value = store.get('r.' + x.codigo) || ''; taAnt = ta.value; $('ver').innerHTML = ''; $('out').innerHTML = ''; $('resp').innerHTML = ''; window.scrollTo(0, 0); }
   renderChips(x.tipo);
 }
 
@@ -4693,7 +4718,7 @@ $('send').onclick = async () => {
     veredito(r);
     x.tentativas = (x.tentativas || 0) + 1;
     if (r.ok) {
-      x.resolvida = true; $('quPts').textContent = '✓ ' + x.pontos + ' pts'; $('quPts').style.color = 'var(--ok)';
+      x.resolvida = true; $('quPts').textContent = estudo() ? '✓ resolvida' : '✓ ' + x.pontos + ' pts'; $('quPts').style.color = 'var(--ok)';
       if (r.pontos > 0) toast(`+${r.pontos} pontos para a equipe!`);
     } else if (x.tipo === 'consulta') {
       await executar([{ sql, line: 1 }], $('out'));   // mostra o que a consulta devolveu (ou o erro), para ajudar a achar o problema
@@ -4702,7 +4727,19 @@ $('send').onclick = async () => {
     veredito({ ok: false, msg: errMsg(e) });
     try { await loadEstado(); tick(); } catch {}
   }
+  if (estudo()) {   // atualiza o contador de tentativas e a liberação da resposta
+    try { await loadQuestoes(); const n = questoes.find((y) => y.codigo === x.codigo); if (n && cur && cur.codigo === x.codigo) { cur = n; $('quRespBox').classList.toggle('hidden', !n.pode_ver); } } catch {}
+  }
   busy = false; $('send').textContent = rot; $('send').disabled = fase() !== 'andamento';
+};
+
+$('quResp').onclick = async () => {
+  if (!cur) return;
+  try {
+    const g = (await q('select maratona.resposta($1) as g', [cur.codigo])).rows[0].g;
+    $('resp').innerHTML = `<div class="card"><b>Resposta do gabarito</b><pre class="gab">${esc(g)}</pre><div class="muted">Esta é uma das formas corretas. Outras consultas que devolvem o mesmo resultado também são aceitas.</div></div>`;
+    $('resp').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  } catch (e) { toast(errMsg(e)); }
 };
 
 // ---------- placar
@@ -4777,7 +4814,7 @@ $('membSave').onclick = async () => {
 const APARELHO = store.get('ap') || (() => { const v = Math.random().toString(36).slice(2, 6); store.set('ap', v); return v; })();
 let saiuEm = null;
 function saiu() {
-  if (saiuEm !== null || !cred || !est || fase() !== 'andamento') return;
+  if (saiuEm !== null || !cred || !est || estudo() || fase() !== 'andamento') return;
   saiuEm = Date.now(); store.set('saiu', String(saiuEm));
 }
 function voltou() {
